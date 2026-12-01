@@ -399,6 +399,7 @@ def _parse_parts(document, part_dict, ignore_invisible_objects=False):
         ongoing = {}
         ongoing["tie_notes"] = defaultdict(dict)
         doc_order = 0
+        last_grace_note_by_voice = {}
         # add new page and system at start of part
         _handle_new_page(position, part, ongoing)
         _handle_new_system(position, part, ongoing)
@@ -411,6 +412,7 @@ def _parse_parts(document, part_dict, ignore_invisible_objects=False):
                 ongoing,
                 doc_order,
                 mc + 1,
+                last_grace_note_by_voice,
                 ignore_invisible_objects,
             )
 
@@ -561,6 +563,7 @@ def _handle_measure(
     ongoing,
     doc_order,
     measure_counter,
+    last_grace_note_by_voice,
     ignore_invisible_objects=False,
 ):
     """Parse a <measure>...</measure> element, adding it and its contents to the part.
@@ -678,7 +681,14 @@ def _handle_measure(
 
         elif e.tag == "note":
             position, prev_note, prev_beam = _handle_note(
-                e, position, part, ongoing, prev_note, doc_order, prev_beam
+                e,
+                position,
+                part,
+                ongoing,
+                prev_note,
+                doc_order,
+                last_grace_note_by_voice,
+                prev_beam,
             )
             doc_order += 1
             measure_maxtime = max(measure_maxtime, position)
@@ -1318,7 +1328,16 @@ def _handle_sound(e, position, part):
         _add_dynamics_if_unique(position, part, dynamic)
 
 
-def _handle_note(e, position, part, ongoing, prev_note, doc_order, prev_beam=None):
+def _handle_note(
+    e,
+    position,
+    part,
+    ongoing,
+    prev_note,
+    doc_order,
+    last_grace_note_by_voice,
+    prev_beam=None,
+):
     # get some common features of element if available
     duration = get_value_from_tag(e, "duration", int) or 0
     # elements may have an explicit temporal offset
@@ -1445,8 +1464,6 @@ def _handle_note(e, position, part, ongoing, prev_note, doc_order, prev_beam=Non
                 stem_direction=stem_dir,
                 is_grace_chord=is_grace_chord,
             )
-            if isinstance(prev_note, score.GraceNote) and prev_note.voice == voice:
-                note.grace_prev = prev_note
         else:
             beam = e.find("beam")
             if beam is not None:
@@ -1484,9 +1501,6 @@ def _handle_note(e, position, part, ongoing, prev_note, doc_order, prev_beam=Non
                 stem_direction=stem_dir,
                 is_grace_chord=is_grace_chord,
             )
-
-        if isinstance(prev_note, score.GraceNote) and prev_note.voice == voice:
-            prev_note.grace_next = note
 
     elif unpitch is not None:
         # note element is unpitched
@@ -1527,6 +1541,20 @@ def _handle_note(e, position, part, ongoing, prev_note, doc_order, prev_beam=Non
             technical=technical_notations,
             doc_order=doc_order,
         )
+
+    if isinstance(note, score.GraceNote):
+        previous_grace_note = last_grace_note_by_voice.get(voice)
+        if previous_grace_note is not None:
+            note.grace_prev = previous_grace_note
+            previous_grace_note.grace_next = note
+        last_grace_note_by_voice[voice] = note
+    elif isinstance(note, score.Note):
+        previous_grace_note = last_grace_note_by_voice.pop(voice, None)
+        if previous_grace_note is not None:
+            previous_grace_note.grace_next = note
+    else:
+        last_grace_note_by_voice.pop(voice, None)
+
     part.add(note, position, position + duration)
 
     # After note is assigned to part we can assign the beam to the note if it exists
